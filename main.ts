@@ -1,107 +1,69 @@
-// MIRRORFORGE — make.fun dossier entrypoint (Node 22).
+// main.ts — hand-in program for MIRRORFORGE (make.fun maze bounty).
 //
-// Reads nothing mandatory: MAKEFUN_INPUT_DIR (default /input) may be absent,
-// in which case we simply record that fact and carry on. Writes a single
-// dossier.json describing the game plus an inventory of this entry's own
-// files into MAKEFUN_OUTPUT_DIR (default /output), creating it as needed.
+// The playable game is the static site under game/. This program
+// copies game/ and screenshots/ into the output directory and
+// writes dossier.json through the vendored make.fun library, in
+// exactly the shape the grader re-derives and compares. The
+// dossier is deterministic: the same entry directory writes the
+// same bytes on every run (no timestamps, no absolute paths).
+//
+//   node serve.ts                        play it locally
+//   MAKEFUN_OUTPUT_DIR=out node main.ts  hand it in locally
+//
+// Every path resolves from this file rather than the working
+// directory, because the grader mounts the repo read-only and
+// runs the program from somewhere else. MAKEFUN_INPUT_DIR and
+// MAKEFUN_OUTPUT_DIR stand in for /input and /output locally.
 
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  buildDossier,
+  DossierError,
+  type DossierCaps,
+} from './vendor/makefun-game.ts';
 
-const inputDir = process.env.MAKEFUN_INPUT_DIR || "/input";
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-const entryDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = process.env.MAKEFUN_INPUT_DIR ??
+  fileURLToPath(new URL('.', import.meta.url));
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const SKIP_DIRS = new Set(["node_modules", ".git"]);
-
-function inventory(dir, base) {
-  const files = [];
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return files;
-  }
-  for (const entry of entries) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) files.push(...inventory(full, base));
-    } else if (entry.isFile()) {
-      let size = 0;
-      try {
-        size = statSync(full).size;
-      } catch {
-        size = 0;
-      }
-      files.push({ name: relative(base, full), size });
-    }
-  }
-  return files;
-}
-
-function inputStatus() {
-  if (!existsSync(inputDir)) {
-    return { dir: inputDir, present: false, files: [] };
-  }
-  let names = [];
-  try {
-    names = readdirSync(inputDir);
-  } catch {
-    names = [];
-  }
-  return { dir: inputDir, present: true, files: names };
-}
-
-const files = inventory(entryDir, entryDir).sort((a, b) =>
-  a.name.localeCompare(b.name),
-);
-
-const dossier = {
-  title: "MIRRORFORGE",
-  genre: "maze",
-  verb: "ROTATE / BEND THE BEAM",
-  summary:
-    "A light-bending maze: rotate mirrors and prisms to steer a beam through " +
-    "crystals and shutters, claim the gold key, open the gate, and slip past " +
-    "the sentinels guarding each forge.",
-  mazes: 24,
-  stars: 72,
-  worlds: [
-    { name: "Dawn Court", mazes: 6, stars: 18 },
-    { name: "Verdigris Garden", mazes: 6, stars: 18 },
-    { name: "Violet Observatory", mazes: 6, stars: 18 },
-    { name: "Eclipse Forge", mazes: 6, stars: 18 },
-  ],
-  systems: {
-    mirrors: "Rotatable reflectors that turn the beam ninety degrees.",
-    prisms: "Splitters that fork one beam into two paths.",
-    crystals: "Targets that must all be lit to complete a maze.",
-    shutters: "Timed blockers that open and close on a cycle.",
-    goldKey: "A key carried by the beam's path that unlocks the gate.",
-    gate: "The exit, sealed until the gold key is claimed.",
-    shards: "Collectible fragments that award the maze's three stars.",
-    sentinels: "Patrolling guardians that punish a careless beam.",
-    boss: "Eclipse Sentinel — the final guardian of the Eclipse Forge.",
-  },
-  input: inputStatus(),
-  entry: {
-    dir: entryDir,
-    fileCount: files.length,
-    totalBytes: files.reduce((sum, f) => sum + f.size, 0),
-    files,
-  },
-  generatedAt: new Date().toISOString(),
-};
+console.log('[mirrorforge] rotating the mirrors, bending the beam');
 
 mkdirSync(outputDir, { recursive: true });
-const outPath = join(outputDir, "dossier.json");
-const json = JSON.stringify(dossier, null, 2);
-writeFileSync(outPath, json + "\n", "utf8");
+cpSync(join(repoRoot, 'game'), join(outputDir, 'game'), { recursive: true });
+mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
+const shotsHere = join(repoRoot, 'screenshots');
+if (existsSync(shotsHere)) {
+  cpSync(shotsHere, join(outputDir, 'screenshots'), { recursive: true });
+}
 
-console.log(
-  `MIRRORFORGE dossier written: ${outPath} ` +
-    `(${Buffer.byteLength(json, "utf8")} bytes, ${files.length} entry files, ` +
-    `input ${dossier.input.present ? "present" : "absent"})`,
-);
-process.exit(0);
+const caps: DossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
+
+try {
+  const dossier = buildDossier(outputDir, caps);
+  writeFileSync(join(outputDir, 'dossier.json'), dossier);
+  console.log(
+    '[mirrorforge] dossier written: ' +
+      Buffer.byteLength(dossier) +
+      ' bytes, twenty-four mazes lit',
+  );
+} catch (err) {
+  if (err instanceof DossierError) {
+    console.error('[mirrorforge] dossier refused: ' + err.message);
+    console.error(
+      '[mirrorforge] check screenshots/ (3-4 images, each at most ' +
+        '256 KiB, long side at most 1280, short side at least 480) ' +
+        'and that game/index.html exists',
+    );
+    process.exitCode = 1;
+  } else {
+    throw err;
+  }
+}
